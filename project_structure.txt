@@ -1,0 +1,30 @@
+leakage-audit/
+├── backend/
+│   ├── alembic/                 # Database migrations
+│   ├── app/
+│   │   ├── __init__.py
+│   │   ├── main.py             # FastAPI app entry
+│   │   ├── config.py           # Configuration
+│   │   ├── database.py         # DB connection
+│   │   ├── models/             # SQLAlchemy models
+│   │   ├── schemas/            # Pydantic schemas
+│   │   ├── api/                # API routes
+│   │   ├── services/           # Business logic
+│   │   ├── workers/            # Background jobs
+│   │   ├── utils/              # Utilities
+│   │   └── audit_engine/       # Core audit logic
+│   ├── tests/
+│   ├── requirements.txt
+│   └── Dockerfile
+├── frontend/
+│   ├── src/
+│   │   ├── app/               # Next.js app directory
+│   │   ├── components/        # React components
+│   │   ├── lib/               # Utilities
+│   │   └── types/             # TypeScript types
+│   ├── public/
+│   ├── package.json
+│   └── Dockerfile
+├── docker-compose.yml
+├── .env.example
+└── README.md

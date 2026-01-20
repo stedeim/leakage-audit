@@ -1,0 +1,606 @@
+// This is your Prisma schema file
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// Organizations (multi-tenant)
+model Organization {
+  id          String   @id @default(cuid())
+  name        String
+  slug        String   @unique
+  logoUrl     String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  users        User[]
+  portfolios   Portfolio[]
+  vendors      Vendor[]
+  contracts    Contract[]
+  invoices     Invoice[]
+  findings     Finding[]
+  billingPlan  BillingPlan?
+  auditLogs    AuditLog[]
+  jobs         Job[]
+
+  @@index([slug])
+}
+
+// Users
+model User {
+  id             String    @id @default(cuid())
+  email          String    @unique
+  name           String?
+  passwordHash   String
+  organizationId String
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+  lastLoginAt    DateTime?
+
+  roles       UserRole[]
+  approvals   Approval[]
+  auditLogs   AuditLog[]
+
+  @@index([organizationId])
+  @@index([email])
+}
+
+// Roles and Permissions
+model Role {
+  id          String   @id @default(cuid())
+  name        String   // Owner, CFO, AssetManager, PropertyManager, APClerk, Admin
+  description String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  users       UserRole[]
+  permissions RolePermission[]
+
+  @@unique([name])
+}
+
+model Permission {
+  id          String   @id @default(cuid())
+  name        String   // contracts.create, findings.approve, exports.generate, etc.
+  description String?
+  category    String   // contracts, invoices, findings, reports, admin
+  createdAt   DateTime @default(now())
+
+  roles RolePermission[]
+
+  @@unique([name])
+}
+
+model UserRole {
+  id     String @id @default(cuid())
+  userId String
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  roleId String
+  role   Role   @relation(fields: [roleId], references: [id], onDelete: Cascade)
+
+  createdAt DateTime @default(now())
+
+  @@unique([userId, roleId])
+  @@index([userId])
+  @@index([roleId])
+}
+
+model RolePermission {
+  id           String     @id @default(cuid())
+  roleId       String
+  role         Role       @relation(fields: [roleId], references: [id], onDelete: Cascade)
+  permissionId String
+  permission   Permission @relation(fields: [permissionId], references: [id], onDelete: Cascade)
+
+  @@unique([roleId, permissionId])
+  @@index([roleId])
+  @@index([permissionId])
+}
+
+// Portfolios
+model Portfolio {
+  id             String   @id @default(cuid())
+  organizationId String
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  name           String
+  description    String?
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  properties Property[]
+
+  @@index([organizationId])
+}
+
+// Properties
+model Property {
+  id          String   @id @default(cuid())
+  portfolioId String
+  portfolio   Portfolio @relation(fields: [portfolioId], references: [id], onDelete: Cascade)
+  name        String
+  address     String?
+  city        String?
+  state       String?
+  zipCode     String?
+  internalCode String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  contracts      ContractProperty[]
+  invoiceLineItems InvoiceLineItem[]
+
+  @@index([portfolioId])
+  @@index([internalCode])
+}
+
+// Vendors
+model Vendor {
+  id             String   @id @default(cuid())
+  organizationId String
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  name           String
+  normalizedName String   // For fuzzy matching
+  email          String?
+  phone          String?
+  address        String?
+  taxId          String?
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  contracts Contract[]
+  invoices  Invoice[]
+  mappings  VendorMapping[]
+
+  @@index([organizationId])
+  @@index([normalizedName])
+}
+
+// Vendor name mappings for fuzzy matching
+model VendorMapping {
+  id        String   @id @default(cuid())
+  vendorId  String
+  vendor    Vendor   @relation(fields: [vendorId], references: [id], onDelete: Cascade)
+  variation String   // Different name variations
+  createdAt DateTime @default(now())
+
+  @@unique([variation])
+  @@index([vendorId])
+}
+
+// Contracts
+model Contract {
+  id             String   @id @default(cuid())
+  organizationId String
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  vendorId       String
+  vendor         Vendor   @relation(fields: [vendorId], references: [id], onDelete: Cascade)
+  
+  contractNumber String?
+  serviceCategory String   // Landscaping, HVAC, Plumbing, etc.
+  status         String   @default("Active") // Active, Expired, Pending, Terminated
+  
+  effectiveDate  DateTime
+  expirationDate DateTime?
+  renewalDate    DateTime?
+  termMonths     Int?
+  autoRenew      Boolean  @default(false)
+  
+  // File storage
+  fileUrl        String?
+  fileName       String?
+  fileSize       Int?
+  
+  // OCR extracted text
+  extractedText  String?  @db.Text
+  
+  // Escalation terms
+  escalationType      String?  // Fixed, CPI, RequiresAmendment
+  escalationPercent   Float?
+  escalationFrequency String?  // Annual, Biannual
+  cpiCapPercent       Float?
+  
+  // Tax handling
+  taxHandling    String?  // Included, Excluded, Separate
+  
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  properties   ContractProperty[]
+  clauses      ContractClause[]
+  rateTables   ContractRateTable[]
+  amendments   ContractAmendment[]
+  findings     FindingContract[]
+
+  @@index([organizationId])
+  @@index([vendorId])
+  @@index([status])
+  @@index([renewalDate])
+}
+
+// Contract-Property junction (many-to-many)
+model ContractProperty {
+  id         String   @id @default(cuid())
+  contractId String
+  contract   Contract @relation(fields: [contractId], references: [id], onDelete: Cascade)
+  propertyId String
+  property   Property @relation(fields: [propertyId], references: [id], onDelete: Cascade)
+  createdAt  DateTime @default(now())
+
+  @@unique([contractId, propertyId])
+  @@index([contractId])
+  @@index([propertyId])
+}
+
+// Contract Clauses
+model ContractClause {
+  id             String   @id @default(cuid())
+  contractId     String
+  contract       Contract @relation(fields: [contractId], references: [id], onDelete: Cascade)
+  
+  clauseNumber   String?  // e.g., "3.1.2"
+  clauseType     String   // Rate, Escalation, Frequency, Emergency, Scope, Payment, Termination
+  title          String?
+  content        String   @db.Text
+  
+  // Page reference from PDF
+  pageNumber     Int?
+  startOffset    Int?
+  endOffset      Int?
+  
+  metadata       Json?    // Additional structured data
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  findings FindingClause[]
+
+  @@index([contractId])
+  @@index([clauseType])
+}
+
+// Contract Rate Tables
+model ContractRateTable {
+  id          String   @id @default(cuid())
+  contractId  String
+  contract    Contract @relation(fields: [contractId], references: [id], onDelete: Cascade)
+  
+  serviceDescription String
+  unit               String   // hour, visit, sqft, month, etc.
+  rateAmount         Float
+  
+  // Tiered or conditional rates
+  minQuantity        Float?
+  maxQuantity        Float?
+  propertyType       String?  // If rate varies by property type
+  timeOfDay          String?  // regular, after-hours, emergency
+  
+  effectiveDate      DateTime?
+  expirationDate     DateTime?
+  
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+
+  @@index([contractId])
+  @@index([serviceDescription])
+}
+
+// Contract Amendments
+model ContractAmendment {
+  id          String   @id @default(cuid())
+  contractId  String
+  contract    Contract @relation(fields: [contractId], references: [id], onDelete: Cascade)
+  
+  amendmentNumber Int
+  effectiveDate   DateTime
+  description     String   @db.Text
+  
+  fileUrl         String?
+  fileName        String?
+  
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  @@index([contractId])
+  @@index([effectiveDate])
+}
+
+// Invoices
+model Invoice {
+  id             String   @id @default(cuid())
+  organizationId String
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  vendorId       String
+  vendor         Vendor   @relation(fields: [vendorId], references: [id], onDelete: Cascade)
+  
+  invoiceNumber  String
+  invoiceDate    DateTime
+  dueDate        DateTime?
+  
+  servicePeriodStart DateTime?
+  servicePeriodEnd   DateTime?
+  
+  poNumber       String?
+  woNumber       String?
+  
+  subtotal       Float
+  taxAmount      Float    @default(0)
+  totalAmount    Float
+  
+  status         String   @default("Pending") // Pending, Approved, Disputed, Paid
+  
+  // File storage
+  fileUrl        String?
+  fileName       String?
+  fileSize       Int?
+  
+  // OCR extracted text
+  extractedText  String?  @db.Text
+  
+  // Processing status
+  processingStatus String @default("Pending") // Pending, Processing, Completed, Failed
+  processedAt      DateTime?
+  
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  lineItems InvoiceLineItem[]
+  findings  FindingInvoice[]
+
+  @@unique([organizationId, vendorId, invoiceNumber])
+  @@index([organizationId])
+  @@index([vendorId])
+  @@index([invoiceDate])
+  @@index([status])
+}
+
+// Invoice Line Items
+model InvoiceLineItem {
+  id          String   @id @default(cuid())
+  invoiceId   String
+  invoice     Invoice  @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+  
+  lineNumber  Int
+  description String
+  
+  propertyId  String?
+  property    Property? @relation(fields: [propertyId], references: [id], onDelete: SetNull)
+  
+  serviceDate DateTime?
+  
+  quantity    Float
+  unit        String?
+  unitRate    Float
+  lineAmount  Float
+  
+  // Metadata from OCR
+  metadata    Json?
+  
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  findings FindingLineItem[]
+
+  @@index([invoiceId])
+  @@index([propertyId])
+}
+
+// Findings
+model Finding {
+  id             String   @id @default(cuid())
+  organizationId String
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  
+  findingNumber  String   @unique // Auto-generated: LA-2024-001
+  
+  type           String   // RateMismatch, UnauthorizedEscalation, Duplicate, FrequencyNonCompliance, EmergencyMisclassification, RenewalRisk
+  severity       String   // Critical, High, Medium, Low
+  status         String   @default("New") // New, UnderReview, ClientApproved, ClientRejected, Disputed, Resolved
+  
+  title          String
+  description    String   @db.Text
+  
+  // Financial impact
+  dollarAmount   Float
+  isRecurring    Boolean  @default(false)
+  annualizedAmount Float?
+  
+  // Confidence
+  confidenceScore Int     // 0-100
+  
+  // Recommended action
+  recommendedAction String
+  
+  // Evidence and calculation
+  calculationDetails Json? // Stores inputs, formula, outputs
+  
+  // Status tracking
+  reviewedAt      DateTime?
+  reviewedBy      String?
+  resolutionNotes String?  @db.Text
+  
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  invoices  FindingInvoice[]
+  contracts FindingContract[]
+  clauses   FindingClause[]
+  lineItems FindingLineItem[]
+  approvals Approval[]
+  auditLogs AuditLog[]
+
+  @@index([organizationId])
+  @@index([status])
+  @@index([type])
+  @@index([createdAt])
+}
+
+// Finding relationships (many-to-many)
+model FindingInvoice {
+  id        String  @id @default(cuid())
+  findingId String
+  finding   Finding @relation(fields: [findingId], references: [id], onDelete: Cascade)
+  invoiceId String
+  invoice   Invoice @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+
+  @@unique([findingId, invoiceId])
+  @@index([findingId])
+  @@index([invoiceId])
+}
+
+model FindingContract {
+  id         String   @id @default(cuid())
+  findingId  String
+  finding    Finding  @relation(fields: [findingId], references: [id], onDelete: Cascade)
+  contractId String
+  contract   Contract @relation(fields: [contractId], references: [id], onDelete: Cascade)
+
+  @@unique([findingId, contractId])
+  @@index([findingId])
+  @@index([contractId])
+}
+
+model FindingClause {
+  id        String        @id @default(cuid())
+  findingId String
+  finding   Finding       @relation(fields: [findingId], references: [id], onDelete: Cascade)
+  clauseId  String
+  clause    ContractClause @relation(fields: [clauseId], references: [id], onDelete: Cascade)
+
+  @@unique([findingId, clauseId])
+  @@index([findingId])
+  @@index([clauseId])
+}
+
+model FindingLineItem {
+  id         String          @id @default(cuid())
+  findingId  String
+  finding    Finding         @relation(fields: [findingId], references: [id], onDelete: Cascade)
+  lineItemId String
+  lineItem   InvoiceLineItem @relation(fields: [lineItemId], references: [id], onDelete: Cascade)
+
+  @@unique([findingId, lineItemId])
+  @@index([findingId])
+  @@index([lineItemId])
+}
+
+// Approvals
+model Approval {
+  id        String   @id @default(cuid())
+  findingId String
+  finding   Finding  @relation(fields: [findingId], references: [id], onDelete: Cascade)
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  
+  action    String   // Approved, Rejected
+  notes     String?  @db.Text
+  
+  createdAt DateTime @default(now())
+
+  @@index([findingId])
+  @@index([userId])
+}
+
+// Billing Plans
+model BillingPlan {
+  id             String   @id @default(cuid())
+  organizationId String   @unique
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  
+  planName       String   @default("Standard")
+  baseFee        Float    // Monthly base fee
+  savingsSharePercent Float // Percentage of verified savings
+  
+  billingCycle   String   @default("monthly") // monthly, annual
+  
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  invoices BillingInvoice[]
+
+  @@index([organizationId])
+}
+
+// Billing Invoices
+model BillingInvoice {
+  id            String   @id @default(cuid())
+  billingPlanId String
+  billingPlan   BillingPlan @relation(fields: [billingPlanId], references: [id], onDelete: Cascade)
+  
+  invoiceNumber String   @unique
+  periodStart   DateTime
+  periodEnd     DateTime
+  
+  baseFee       Float
+  savingsFee    Float
+  totalAmount   Float
+  
+  verifiedAnnualSavings Float
+  
+  status        String   @default("Draft") // Draft, Sent, Paid
+  paidAt        DateTime?
+  
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  @@index([billingPlanId])
+  @@index([periodStart])
+}
+
+// Audit Logs
+model AuditLog {
+  id             String   @id @default(cuid())
+  organizationId String
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  
+  userId         String?
+  user           User?    @relation(fields: [userId], references: [id], onDelete: SetNull)
+  
+  action         String   // Created, Updated, Deleted, Approved, Rejected, Exported
+  entityType     String   // Contract, Invoice, Finding, etc.
+  entityId       String
+  
+  findingId      String?
+  finding        Finding? @relation(fields: [findingId], references: [id], onDelete: SetNull)
+  
+  changes        Json?    // Before/after values
+  ipAddress      String?
+  userAgent      String?
+  
+  createdAt      DateTime @default(now())
+
+  @@index([organizationId])
+  @@index([userId])
+  @@index([entityType, entityId])
+  @@index([findingId])
+  @@index([createdAt])
+}
+
+// Background Jobs
+model Job {
+  id             String   @id @default(cuid())
+  organizationId String
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  
+  type           String   // OCRExtraction, AuditRun, ReportGeneration
+  status         String   @default("Pending") // Pending, Processing, Completed, Failed
+  
+  entityType     String?  // Contract, Invoice
+  entityId       String?
+  
+  progress       Int      @default(0) // 0-100
+  result         Json?
+  error          String?  @db.Text
+  
+  startedAt      DateTime?
+  completedAt    DateTime?
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  @@index([organizationId])
+  @@index([status])
+  @@index([type])
+}
